@@ -160,10 +160,13 @@ def check_logged_in(html):
 
 def extract_message(html):
     """提取 Discuz 提示信息页的正文（登录失败/成功提示、签到提示等）。"""
-    # 方式1: <div id="messagetext"> ... </div>
-    m = re.search(r'id="messagetext"[^>]*>(.*?)</div>\s*</div>', html, re.DOTALL)
+    # 方式1: <div id="messagetext"> ... </div>（匹配到第一个 </div> 即止，
+    # 避免把页面后续的 JS/导航文本一起吞进来）
+    m = re.search(r'id="messagetext"[^>]*>(.*?)</div>', html, re.DOTALL)
     if m:
-        t = re.sub(r"<[^>]+>", "", m.group(1)).strip()
+        t = re.sub(r"<script.*?</script>", "", m.group(1), flags=re.DOTALL)
+        t = re.sub(r"<[^>]+>", "", t)
+        t = re.sub(r"\s+", " ", t).strip()
         if t:
             return t
     # 方式2: 通用 alert 文案 div
@@ -365,8 +368,8 @@ def _submit_login(session, formhash, loginhash, username="", password="",
         }
         if seccode:
             data["seccodeverify"] = seccode
-            if seccodehash:
-                data["seccodehash"] = seccodehash
+        if seccodehash:
+            data["seccodehash"] = seccodehash
 
     login_url = (
         f"{BASE_URL}/member.php?mod=logging&action=login"
@@ -417,9 +420,25 @@ def do_login(session, username, password):
     if not formhash or not loginhash:
         return False, "无法解析登录页(formhash/loginhash 缺失)"
 
-    # 首次尝试：无验证码直接提交（老 IP / 已信任环境通常直接成功）
+    # 论坛已对所有登录强制验证码：登录页带 seccode 时，先识别并通过 check 接口
+    # 预校验（写入 seccode cookie），再随首次提交携带，避免白白消耗登录尝试次数。
+    cap0 = detect_captcha(html)
+    first_code, first_hash = "", ""
+    if cap0["needed"] and cap0["idhash"] and not cap0["auth"]:
+        for attempt in range(1, 4):
+            print(f"  [登录] 登录页要求验证码，ddddocr 识别中(第{attempt}次) ...")
+            code = solve_captcha(session, cap0)
+            if not code:
+                break
+            if verify_captcha_code(session, cap0, code):
+                first_code, first_hash = code, cap0["seccodehash"]
+                break
+            print(f"  [登录] 第 {attempt} 次验证码校验未通过，换新图重试 ...")
+
+    # 首次尝试：携带已校验的验证码提交（若论坛未要求验证码则不带，行为同旧版）
     ok, msg, resp_html = _submit_login(
-        session, formhash, loginhash, username, password, None, None
+        session, formhash, loginhash, username, password,
+        first_code or None, None, first_hash or None,
     )
     if ok:
         return True, msg
@@ -435,7 +454,44 @@ def do_login(session, username, password):
         am = re.search(r"auth=([A-Za-z0-9%_./=+]+)", chtml)
         auth = urllib.parse.unquote(am.group(1)) if am else None
     if not auth:
-        return False, msg  # 真失败（密码错等），msg 已是原因
+        # 无 auth 说明不是二次挑战页。若失败原因是验证码，换新图重试；
+        # 每次重新拉登录页取最新 formhash/loginhash/idhash，避免旧会话失效。
+        if "验证码" in (msg or ""):
+            for attempt in range(1, 4):
+                print(f"  [登录] 首次提交验证码被拒，换新图重试(第{attempt}次) ...")
+                try:
+                    html, formhash, loginhash = fetch_login_page(session)
+                except requests.RequestException as e:
+                    return False, f"重新获取登录页异常: {e}"
+                if not formhash or not loginhash:
+                    return False, "无法解析登录页(formhash/loginhash 缺失)"
+                cap_r = detect_captcha(html)
+                if not (cap_r["needed"] and cap_r["idhash"]):
+                    ok, msg, resp_html = _submit_login(
+                        session, formhash, loginhash, username, password, None, None
+                    )
+                    return (True, msg) if ok else (False, msg)
+                code = solve_captcha(session, cap_r)
+                if not code:
+                    continue
+                if not verify_captcha_code(session, cap_r, code):
+                    continue
+                ok, msg, resp_html = _submit_login(
+                    session, formhash, loginhash, username, password,
+                    code, None, cap_r["seccodehash"],
+                )
+                if ok:
+                    return True, msg
+                c_fh, c_lh, auth = extract_login_fields(resp_html or "")
+                auth = urllib.parse.unquote(auth) if auth else None
+                if auth:
+                    break  # 进入二次挑战流程（下方共用逻辑）
+                if "验证码" not in (msg or ""):
+                    return False, msg  # 密码错误等真实失败
+            if not auth:
+                return False, msg
+        else:
+            return False, msg  # 真失败（密码错等），msg 已是原因
 
     # 若挑战页字段没解析全，带 auth 重新拉一次，并从页面里取最新的 auth（同样 unquote）
     cap = detect_captcha(chtml)
