@@ -79,20 +79,27 @@ def normalize_cookie_domains(session):
     导致登录成功却全站游客态。清掉 domain 后 cookie 对所有请求生效。
     同时按名称去重，保留最后写入的值（服务端刷新后的最新值）。
     """
-    # RequestsCookieJar 按 (name, domain, path) 存储，同名不同域的 cookie 共存；
-    # 发送时 host-only cookie 优先，会压掉登录响应刚刷新的裸域新值。
-    # 同名冲突时优先取裸域（Domain=.xxx，登录响应刚写入）的值，
-    # 再全部转为 host-only；此后 jar 内同名唯一，后续 Set-Cookie 自然覆盖。
-    latest = {}
+    # 实测：论坛/WAF 会校验 auth cookie 的域形态——把裸域 auth 改写成
+    # host-only 再发送会被当作游客（discuz_uid=0）。因此：
+    #   - auth 及登录态伴生 cookie：保留/恢复为裸域(.wnflb2023.com)，与浏览器一致
+    #   - 其余(sid/saltkey等)：去重后转 host-only，避免同名旧值压掉新值
+    # 同名冲突时优先取裸域值（登录响应刚写入的刷新值）。
+    bare_domain = "." + BASE_URL.split("//", 1)[1].split("/")[0].removeprefix("www.")
+    keep_bare_suffix = ("_auth", "_ulastactivity", "_lastcheckfeed",
+                        "_checkfollow", "_lip", "_nofavfid")
+    latest = {}   # name -> (value, want_bare)
     is_dot = {}
     for c in session.cookies:
         dot = (c.domain or "").startswith(".")
-        if c.name not in latest or (dot and not is_dot[c.name]):
+        if c.name not in latest or (dot and not is_dot.get(c.name)):
             latest[c.name] = c.value
             is_dot[c.name] = dot
     session.cookies.clear()
     for name, value in latest.items():
-        session.cookies.set(name, value)
+        if name.endswith(keep_bare_suffix):
+            session.cookies.set(name, value, domain=bare_domain, path="/")
+        else:
+            session.cookies.set(name, value)
 
 
 def cookies_to_header(session):
