@@ -71,6 +71,30 @@ def parse_cookies(raw):
     return cookies
 
 
+def normalize_cookie_domains(session):
+    """
+    清除所有 cookie 的 domain 限定（host-only）。
+    论坛改版后登录 Set-Cookie 带 Domain=.wnflb2023.com，而脚本全程访问
+    www.wnflb2023.com；requests 的域匹配会把裸域 auth cookie 拦下不发送，
+    导致登录成功却全站游客态。清掉 domain 后 cookie 对所有请求生效。
+    同时按名称去重，保留最后写入的值（服务端刷新后的最新值）。
+    """
+    # RequestsCookieJar 按 (name, domain, path) 存储，同名不同域的 cookie 共存；
+    # 发送时 host-only cookie 优先，会压掉登录响应刚刷新的裸域新值。
+    # 同名冲突时优先取裸域（Domain=.xxx，登录响应刚写入）的值，
+    # 再全部转为 host-only；此后 jar 内同名唯一，后续 Set-Cookie 自然覆盖。
+    latest = {}
+    is_dot = {}
+    for c in session.cookies:
+        dot = (c.domain or "").startswith(".")
+        if c.name not in latest or (dot and not is_dot[c.name]):
+            latest[c.name] = c.value
+            is_dot[c.name] = dot
+    session.cookies.clear()
+    for name, value in latest.items():
+        session.cookies.set(name, value)
+
+
 def cookies_to_header(session):
     """把当前 session 的 cookie 拼成 header 字符串，方便用户复制"""
     return "; ".join(f"{c.name}={c.value}" for c in session.cookies)
@@ -119,6 +143,7 @@ def load_cookies(session, raw_cookie, cookie_file):
     """把 cookie 载入 session。返回是否成功载入。"""
     if raw_cookie:
         session.cookies.update(parse_cookies(raw_cookie))
+        normalize_cookie_domains(session)
         return True
     if cookie_file and os.path.exists(cookie_file):
         try:
@@ -126,6 +151,7 @@ def load_cookies(session, raw_cookie, cookie_file):
                 data = json.load(f)
             if isinstance(data, dict) and data:
                 session.cookies.update(data)
+                normalize_cookie_domains(session)
                 return True
         except Exception as e:
             print(f"  [Cookie] 读取缓存失败: {e}")
@@ -447,6 +473,7 @@ def _submit_login(session, formhash, loginhash, username="", password="",
     except requests.RequestException as e:
         return False, f"登录请求异常: {e}", ""
 
+    normalize_cookie_domains(session)
     txt = get_page_text(r)
     msg = extract_message(txt)
     if not msg:
