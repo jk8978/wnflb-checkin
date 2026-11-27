@@ -97,17 +97,10 @@ def restore_waf_cookies(session, pinned):
 
 def normalize_cookie_domains(session):
     """
-    清除所有 cookie 的 domain 限定（host-only）。
-    论坛改版后登录 Set-Cookie 带 Domain=.wnflb2023.com，而脚本全程访问
-    www.wnflb2023.com；requests 的域匹配会把裸域 auth cookie 拦下不发送，
-    导致登录成功却全站游客态。清掉 domain 后 cookie 对所有请求生效。
-    同时按名称去重，保留最后写入的值（服务端刷新后的最新值）。
+    按名称去重 cookie 并统一转为 host-only（裸域 wnflb2023.com）。
+    同名 cookie 因 Domain 属性不同会在 jar 里共存，发送时旧值可能压掉
+    登录响应刚刷新的新值；去重时优先取带 Domain 属性的刷新值。
     """
-    # 实测：论坛/WAF 会校验 auth cookie 的域形态——把裸域 auth 改写成
-    # host-only 再发送会被当作游客（discuz_uid=0）。因此：
-    #   - auth 及登录态伴生 cookie：保留/恢复为裸域(.wnflb2023.com)，与浏览器一致
-    #   - 其余(sid/saltkey等)：去重后转 host-only，避免同名旧值压掉新值
-    # 同名冲突时优先取裸域值（登录响应刚写入的刷新值）。
     # 全程使用裸域访问，所有 cookie 统一转为 host-only（裸域），
     # 同名冲突时优先取带 Domain 属性的刷新值（登录响应刚写入）。
     latest = {}
@@ -530,7 +523,7 @@ def _submit_login(session, formhash, loginhash, username="", password="",
                         headers={"Referer": LOGIN_PAGE_URL})
         except requests.RequestException:
             pass
-        return True, (msg or "登录成功"), txt
+        return True, "登录成功", txt
 
     # 权威校验：访问首页看 discuz_uid 是否为真实 UID
     logged, _ = verify_login(session)
@@ -877,25 +870,6 @@ def main():
                 time.sleep(5)
                 logged, html = verify_login(session, retries=5)
         if not logged:
-            print("[诊断] 登录 POST 成功但校验未过，逐页检查:")
-            print("[诊断] cookies:", [c.name for c in session.cookies])
-            for name, u in [("首页", FORUM_URL),
-                            ("空间页", BASE_URL + "/home.php?mod=space&do=profile"),
-                            ("签到插件", BASE_URL + "/plugin.php?id=fx_checkin"),
-                            ("带戳首页", FORUM_URL + "?_r=" + str(int(time.time()*1000)))]:
-                try:
-                    rr = session.get(u, timeout=TIMEOUT)
-                    tt = get_page_text(rr)
-                    m = re.search(r"discuz_uid\s*=\s*'(\d+)'", tt)
-                    has_logout = "action=logout" in tt
-                    has_loginform = 'name="username"' in tt and 'name="password"' in tt
-                    fx = "fx_checkin" in tt
-                    print(f"[诊断] {name}: status={rr.status_code} uid={m.group(1) if m else '无'} "
-                          f"logout={has_logout} loginform={has_loginform} fx={fx} len={len(tt)}")
-                    if name == "空间页":
-                        open("diag_space.html", "w", encoding="utf-8").write(tt)
-                except Exception as e:
-                    print(f"[诊断] {name} 异常: {e}")
             print("[FAIL] 登录后首页校验未通过")
             sys.exit(1)
 
