@@ -818,6 +818,25 @@ def main():
                 time.sleep(5)
                 logged, html = verify_login(session, retries=5)
         if not logged:
+            print("[诊断] 登录 POST 成功但校验未过，逐页检查:")
+            print("[诊断] cookies:", [c.name for c in session.cookies])
+            for name, u in [("首页", FORUM_URL),
+                            ("空间页", BASE_URL + "/home.php?mod=space&do=profile"),
+                            ("签到插件", BASE_URL + "/plugin.php?id=fx_checkin"),
+                            ("带戳首页", FORUM_URL + "?_r=" + str(int(time.time()*1000)))]:
+                try:
+                    rr = session.get(u, timeout=TIMEOUT)
+                    tt = get_page_text(rr)
+                    m = re.search(r"discuz_uid\s*=\s*'(\d+)'", tt)
+                    has_logout = "action=logout" in tt
+                    has_loginform = 'name="username"' in tt and 'name="password"' in tt
+                    fx = "fx_checkin" in tt
+                    print(f"[诊断] {name}: status={rr.status_code} uid={m.group(1) if m else '无'} "
+                          f"logout={has_logout} loginform={has_loginform} fx={fx} len={len(tt)}")
+                    if name == "空间页":
+                        open("diag_space.html", "w", encoding="utf-8").write(tt)
+                except Exception as e:
+                    print(f"[诊断] {name} 异常: {e}")
             print("[FAIL] 登录后首页校验未通过")
             sys.exit(1)
 
