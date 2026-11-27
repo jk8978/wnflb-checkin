@@ -144,14 +144,35 @@ def save_cookies(session, cookie_file):
         print(f"  [Cookie] 保存失败: {e}")
 
 
-def verify_login(session):
-    """访问论坛首页，判断是否已登录。返回 (bool, html)"""
-    resp = fetch_forum(session)
-    if resp is None:
-        return False, ""
-    html = get_page_text(resp)
-    logged = check_logged_in(html)
-    return logged, html
+def verify_login(session, retries=3):
+    """访问论坛首页判断登录态；CDN 可能回缓存游客页，带时间戳重试并备用个人空间页。"""
+    html = ""
+    for attempt in range(1, retries + 1):
+        try:
+            url = FORUM_URL + ("&_r=" if "?" in FORUM_URL else "?_r=") + str(int(time.time() * 1000))
+            resp = session.get(url, timeout=TIMEOUT,
+                               headers={"Cache-Control": "no-cache", "Pragma": "no-cache"})
+            html = get_page_text(resp)
+            if check_logged_in(html):
+                return True, html
+        except requests.RequestException as e:
+            print(f"  [校验] 第 {attempt}/{retries} 次首页请求失败: {e}")
+        # 备用：个人空间页只有登录后才可访问，不受首页 CDN 缓存影响
+        try:
+            resp2 = session.get(BASE_URL + "/home.php?mod=space&do=profile",
+                                timeout=TIMEOUT, allow_redirects=True)
+            txt2 = get_page_text(resp2)
+            if check_logged_in(txt2):
+                # 再取一次首页（签到需要首页里的 fx_checkin 模块）
+                resp3 = fetch_forum(session)
+                if resp3 is not None:
+                    html = get_page_text(resp3)
+                return True, html
+        except requests.RequestException:
+            pass
+        if attempt < retries:
+            time.sleep(2)
+    return False, html
 
 
 def check_logged_in(html):
@@ -165,6 +186,9 @@ def check_logged_in(html):
         return m.group(1) != "0"
     # 兜底：有登出链接视为已登录
     if 'class="logout"' in html or "mod=logging&action=logout" in html:
+        return True
+    # 兜底：页面顶部出现"退出"链接（改版模板）
+    if re.search(r'action=logout[^>]*>\s*退出', html):
         return True
     # 兜底：出现登录表单视为未登录
     if 'name="username"' in html and 'name="password"' in html:
@@ -786,6 +810,13 @@ def main():
             # 顺便打印可复制的 Cookie 字符串（方便填 FORUM_COOKIE）
             print(f"  [Cookie] 字符串: {cookies_to_header(session)}")
         logged, html = verify_login(session)
+        if not logged:
+            # 登录 POST 已成功且拿到 auth cookie：可能是 CDN 缓存，多等几秒再验
+            has_auth = any(c.name.endswith("_auth") and c.value for c in session.cookies)
+            if has_auth:
+                print("  [校验] 已持有 auth cookie，等待 5 秒后复验 ...")
+                time.sleep(5)
+                logged, html = verify_login(session, retries=5)
         if not logged:
             print("[FAIL] 登录后首页校验未通过")
             sys.exit(1)
