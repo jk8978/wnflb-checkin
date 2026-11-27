@@ -35,7 +35,10 @@ from datetime import datetime, timezone, timedelta
 import requests
 
 # ========================= 配置 =========================
-BASE_URL = "https://www.wnflb2023.com"
+# 注意：必须用裸域。论坛登录 Set-Cookie 的 auth 是 Domain=wnflb2023.com
+# （host-only，无前导点），按 RFC6265 不会发送给 www 子域；
+# 用 www 访问会"登录成功却全站游客态"。浏览器实际也是裸域会话。
+BASE_URL = "https://wnflb2023.com"
 FORUM_URL = BASE_URL + "/forum.php"
 LOGIN_PAGE_URL = BASE_URL + "/member.php?mod=logging&action=login"
 TIMEOUT = 30
@@ -105,22 +108,18 @@ def normalize_cookie_domains(session):
     #   - auth 及登录态伴生 cookie：保留/恢复为裸域(.wnflb2023.com)，与浏览器一致
     #   - 其余(sid/saltkey等)：去重后转 host-only，避免同名旧值压掉新值
     # 同名冲突时优先取裸域值（登录响应刚写入的刷新值）。
-    bare_domain = "." + BASE_URL.split("//", 1)[1].split("/")[0].removeprefix("www.")
-    keep_bare_suffix = ("_auth", "_ulastactivity", "_lastcheckfeed",
-                        "_checkfollow", "_lip", "_nofavfid")
-    latest = {}   # name -> (value, want_bare)
-    is_dot = {}
+    # 全程使用裸域访问，所有 cookie 统一转为 host-only（裸域），
+    # 同名冲突时优先取带 Domain 属性的刷新值（登录响应刚写入）。
+    latest = {}
+    has_domain = {}
     for c in session.cookies:
-        dot = (c.domain or "").startswith(".")
-        if c.name not in latest or (dot and not is_dot.get(c.name)):
+        d = bool(c.domain)
+        if c.name not in latest or (d and not has_domain.get(c.name)):
             latest[c.name] = c.value
-            is_dot[c.name] = dot
+            has_domain[c.name] = d
     session.cookies.clear()
     for name, value in latest.items():
-        if name.endswith(keep_bare_suffix):
-            session.cookies.set(name, value, domain=bare_domain, path="/")
-        else:
-            session.cookies.set(name, value)
+        session.cookies.set(name, value)
 
 
 def cookies_to_header(session):
