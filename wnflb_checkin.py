@@ -345,6 +345,27 @@ def verify_captcha_code(session, cap, code):
         return False
 
 
+def extract_succeed_url(txt):
+    """
+    识别 Discuz 登录成功跳转页（"如果您的浏览器没有自动跳转，请点击此链接"），
+    返回跳转目标 URL；非成功页返回 None。
+    改版后登录成功不再 302 到首页，而是返回带 JS location.href 的中转页，
+    auth cookie 需访问跳转目标后才完整生效。
+    """
+    if "没有自动跳转" not in txt and "succeedhandle" not in txt:
+        return None
+    m = re.search(r"location\.href\s*=\s*['\"]([^'\"]+)['\"]", txt)
+    if m:
+        return m.group(1).replace("&amp;", "&")
+    m = re.search(r'<a\s+href="([^"]+)"[^>]*>\s*\[?\s*点击此链接', txt)
+    if m:
+        return m.group(1).replace("&amp;", "&")
+    m = re.search(r"href=['\"]([^'\"]+)['\"][^>]*>如果您的浏览器", txt)
+    if m:
+        return m.group(1).replace("&amp;", "&")
+    return None
+
+
 def _submit_login(session, formhash, loginhash, username="", password="",
                   seccode="", auth="", seccodehash="", challenge=False):
     """
@@ -413,6 +434,20 @@ def _submit_login(session, formhash, loginhash, username="", password="",
     # 仍被要求验证码（验证码错误等）
     if "请输入验证码" in txt and "auth=" in txt:
         return False, (msg or "验证码不正确，请重试"), txt
+
+    # 登录成功时改版论坛返回 JS 跳转中转页：先跟随跳转目标让会话完全建立
+    succeed_url = extract_succeed_url(txt)
+    if succeed_url:
+        if succeed_url.startswith("/"):
+            succeed_url = BASE_URL + succeed_url
+        elif not succeed_url.startswith("http"):
+            succeed_url = BASE_URL + "/" + succeed_url
+        try:
+            session.get(succeed_url, timeout=TIMEOUT,
+                        headers={"Referer": LOGIN_PAGE_URL})
+        except requests.RequestException:
+            pass
+        return True, (msg or "登录成功"), txt
 
     # 权威校验：访问首页看 discuz_uid 是否为真实 UID
     logged, _ = verify_login(session)
