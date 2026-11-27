@@ -71,6 +71,27 @@ def parse_cookies(raw):
     return cookies
 
 
+WAF_COOKIE_NAMES = ("X_CACHE_KEY", "server_name_session")
+
+
+def pin_waf_cookies(session):
+    """记录当前 WAF 会话 cookie 值（首次响应下发，与后端路由绑定）。"""
+    pinned = {}
+    for c in session.cookies:
+        if c.name in WAF_COOKIE_NAMES or c.name.startswith("server_session_"):
+            pinned.setdefault(c.name, c.value)
+    return pinned
+
+
+def restore_waf_cookies(session, pinned):
+    """把 WAF cookie 恢复为 pinned 值（host-only），避免登录响应刷新导致会话错位。"""
+    for c in list(session.cookies):
+        if c.name in pinned:
+            session.cookies.clear(c.domain, c.path, c.name)
+    for name, value in pinned.items():
+        session.cookies.set(name, value)
+
+
 def normalize_cookie_domains(session):
     """
     清除所有 cookie 的 domain 限定（host-only）。
@@ -409,9 +430,13 @@ def extract_succeed_url(txt):
     改版后登录成功不再 302 到首页，而是返回带 JS location.href 的中转页，
     auth cookie 需访问跳转目标后才完整生效。
     """
-    if "没有自动跳转" not in txt and "succeedhandle" not in txt:
+    if ("没有自动跳转" not in txt and "succeedhandle" not in txt
+            and "登录成功" not in txt and "欢迎您回来" not in txt):
         return None
     m = re.search(r"location\.href\s*=\s*['\"]([^'\"]+)['\"]", txt)
+    if m:
+        return m.group(1).replace("&amp;", "&")
+    m = re.search(r"succeedhandle\(\s*['\"]([^'\"]+)['\"]", txt)
     if m:
         return m.group(1).replace("&amp;", "&")
     m = re.search(r'<a\s+href="([^"]+)"[^>]*>\s*\[?\s*点击此链接', txt)
@@ -465,22 +490,23 @@ def _submit_login(session, formhash, loginhash, username="", password="",
 
     login_url = (
         f"{BASE_URL}/member.php?mod=logging&action=login"
-        f"&loginsubmit=yes&loginhash={loginhash}"
+        f"&loginsubmit=yes&loginhash={loginhash}&inajax=1"
     )
-    if challenge:
-        login_url += "&inajax=1"
+    pinned = pin_waf_cookies(session)
     try:
         r = session.post(
             login_url,
             data=data,
             timeout=TIMEOUT,
             allow_redirects=True,
-            headers={"Referer": LOGIN_PAGE_URL},
+            headers={"Referer": LOGIN_PAGE_URL,
+                     "X-Requested-With": "XMLHttpRequest"},
         )
     except requests.RequestException as e:
         return False, f"登录请求异常: {e}", ""
 
     normalize_cookie_domains(session)
+    restore_waf_cookies(session, pinned)
     txt = get_page_text(r)
     msg = extract_message(txt)
     if not msg:
