@@ -12,7 +12,7 @@
   - Cookie 失效自动重新用账号密码登录（含验证码）
   - 新 IP 登录需要验证码时自动拉取并识别（ddddocr）
   - 支持 PushPlus / Server 酱 微信推送
-  - 论坛为 GBK 编码，已做兼容
+  - 论坛现为 UTF-8 编码（旧版 GBK 自动回退兼容）
 
 环境变量：
   FORUM_USERNAME   账号
@@ -77,14 +77,28 @@ def cookies_to_header(session):
 
 
 def get_page_text(resp):
-    """优先按 GBK 解码（论坛是 GBK）"""
-    if resp.encoding and resp.encoding.lower() in ("gbk", "gb2312", "gb18030"):
-        return resp.text
-    try:
-        return resp.content.decode("gbk")
-    except (UnicodeDecodeError, LookupError):
-        resp.encoding = resp.apparent_encoding or "utf-8"
-        return resp.text
+    """按响应头/meta 声明的编码解码；论坛已改版 UTF-8，GBK 仅作旧版回退。"""
+    enc = (resp.encoding or "").lower()
+    if enc and enc != "iso-8859-1":
+        try:
+            return resp.content.decode(enc, errors="replace")
+        except LookupError:
+            pass
+    # 响应头未声明时看页面 meta charset
+    head = resp.content[:2048].decode("ascii", errors="replace").lower()
+    m = re.search(r'charset=["\']?([\w-]+)', head)
+    if m:
+        try:
+            return resp.content.decode(m.group(1), errors="replace")
+        except LookupError:
+            pass
+    # 依次尝试 UTF-8 / GBK（兼容旧版论坛）
+    for cand in ("utf-8", "gbk"):
+        try:
+            return resp.content.decode(cand)
+        except UnicodeDecodeError:
+            continue
+    return resp.content.decode("utf-8", errors="replace")
 
 
 def fetch_forum(session):
